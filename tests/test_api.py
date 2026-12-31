@@ -243,6 +243,26 @@ class TestQuboApi(unittest.IsolatedAsyncioTestCase):
             "disable",
         )
 
+    async def test_login_limit_and_invalid_user_errors(self):
+        fake = _FakeSession(
+            [
+                _FakeResponse(
+                    400,
+                    {"code": "ERR_SM_050", "message": ["Login Limit reached"]},
+                ),
+                _FakeResponse(
+                    400,
+                    {"code": "ERR_SM_002", "message": ["Invalid user"]},
+                ),
+            ]
+        )
+        client = self.api.QuboCloudClient(fake, source_device_id="src-1")
+        with self.assertRaises(self.api.QuboLoginLimitError):
+            await client.login_with_email("user@example.com", "pass")
+        with self.assertRaises(self.api.QuboAuthError) as ctx:
+            await client.login_with_email("bad@example.com", "pass")
+        self.assertEqual(ctx.exception.code, "ERR_SM_002")
+
     def test_extract_attr_and_parse_bool(self):
         shadow = {
             "data": {

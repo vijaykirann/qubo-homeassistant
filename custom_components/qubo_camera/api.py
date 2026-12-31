@@ -60,6 +60,16 @@ class QuboApiError(Exception):
 class QuboAuthError(QuboApiError):
     """Raised when login or token refresh fails."""
 
+    def __init__(
+        self, message: str, status: int | None = None, code: str | None = None
+    ) -> None:
+        super().__init__(message, status=status)
+        self.code = code
+
+
+class QuboLoginLimitError(QuboAuthError):
+    """Raised when Qubo reports ERR_SM_050 (too many active device sessions)."""
+
 
 @dataclass
 class QuboTokens:
@@ -302,6 +312,37 @@ class QuboCloudClient:
                         status=resp.status,
                     )
                 if resp.status >= 400:
+                    err_code: str | None = None
+                    try:
+                        err_json = json.loads(text)
+                        if isinstance(err_json, dict) and err_json.get("code"):
+                            err_code = str(err_json["code"])
+                    except Exception:  # noqa: BLE001
+                        pass
+                    if is_login and err_code == "ERR_SM_050":
+                        _LOGGER.warning(
+                            "Qubo login limit reached (ERR_SM_050) from %s: %s",
+                            url,
+                            text[:300],
+                        )
+                        raise QuboLoginLimitError(
+                            f"Login limit reached ({err_code}): {text[:200]}",
+                            status=resp.status,
+                            code=err_code,
+                        )
+                    if is_login and err_code in ("ERR_SM_002", "ERR_SM_003", "ERR_SM_004", "ERR_UM_017"):
+                        _LOGGER.warning(
+                            "Qubo login rejected (%s, HTTP %s) from %s: %s",
+                            err_code,
+                            resp.status,
+                            url,
+                            text[:300],
+                        )
+                        raise QuboAuthError(
+                            f"Login rejected ({err_code}): {text[:200]}",
+                            status=resp.status,
+                            code=err_code,
+                        )
                     _LOGGER.warning(
                         "Qubo HTTP error (%s) from %s: %s",
                         resp.status,
@@ -980,6 +1021,7 @@ __all__ = [
     "QuboAuthError",
     "QuboCloudClient",
     "QuboDevice",
+    "QuboLoginLimitError",
     "QuboStreamSession",
     "QuboTokens",
     "_extract_attr",

@@ -13,7 +13,7 @@ from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers import aiohttp_client
 
-from .api import QuboApiError, QuboAuthError, QuboCloudClient
+from .api import QuboApiError, QuboAuthError, QuboCloudClient, QuboLoginLimitError
 from .const import (
     AUTH_MODE_EMAIL,
     AUTH_MODE_PHONE,
@@ -117,6 +117,9 @@ class QuboConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             )
             try:
                 tokens = await client.login_with_email(email, password)
+            except QuboLoginLimitError as err:
+                _LOGGER.warning("Qubo login limit reached: %s", err)
+                errors["base"] = "login_limit_reached"
             except QuboAuthError as err:
                 _LOGGER.warning("Qubo email login rejected: %s", err)
                 errors["base"] = "invalid_auth"
@@ -287,6 +290,9 @@ class QuboConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             )
             try:
                 tokens = await client.login_with_email(email, password)
+            except QuboLoginLimitError as err:
+                _LOGGER.warning("Qubo reauth login limit reached: %s", err)
+                errors["base"] = "login_limit_reached"
             except QuboAuthError as err:
                 _LOGGER.warning("Qubo reauth login rejected: %s", err)
                 errors["base"] = "invalid_auth"

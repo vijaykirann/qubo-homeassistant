@@ -46,7 +46,8 @@
     },
     "error": {
       "cannot_connect": "Failed to connect to Qubo cloud API.",
-      "invalid_auth": "Invalid credentials or rejected authentication."
+      "invalid_auth": "Invalid credentials or rejected authentication.",
+      "login_limit_reached": "Qubo login limit reached (ERR_SM_050). Log out of an unused device in the Qubo app, or create a secondary email account and share your cameras to it."
     },
     "abort": {
       "already_configured": "This Qubo account is already configured.",
