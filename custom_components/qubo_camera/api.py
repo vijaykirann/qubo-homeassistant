@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from dataclasses import dataclass, field
+import json
 import logging
 import time
 from typing import Any
@@ -27,10 +29,14 @@ from .const import (
     API_REFRESH_TOKEN,
     API_RTSP_SUPPORT,
     API_SHADOW_ATTRIBUTE,
+    API_STREAM_STOP,
     API_STREAM_UNIT,
     API_TRANSACTION_SNAPSHOT,
+    API_UNIT_DEVICES,
+    API_UNITS,
     API_UNITS_SYNC,
     API_VERIFY_PHONE,
+    DEFAULT_APP_ID,
     DEFAULT_BASE_URL,
     DEFAULT_REQUEST_TIMEOUT,
     DEFAULT_STREAM_QUALITY,
@@ -147,6 +153,22 @@ def _parse_bool(val: Any) -> bool | None:
     return None
 
 
+def _decode_jwt_expiry(token: str) -> float | None:
+    """Decode JWT exp claim without verifying signature."""
+    try:
+        parts = token.split(".")
+        if len(parts) < 2:
+            return None
+        padded = parts[1] + "=" * (-len(parts[1]) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded).decode("utf-8"))
+        exp = payload.get("exp")
+        if isinstance(exp, (int, float)):
+            return float(exp)
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
 def _find_first(obj: dict[str, Any], *keys: str) -> Any:
     """Return the first present non-None key from obj or nested 'data' dict."""
     for key in keys:
@@ -169,6 +191,7 @@ class QuboCloudClient:
         *,
         base_url: str = DEFAULT_BASE_URL,
         sp_uuid: str = SERVICE_PROVIDER_UUID,
+        app_id: str = DEFAULT_APP_ID,
         subscriber_key: str | None = None,
         token_type: str = DEFAULT_TOKEN_TYPE,
         source_device_id: str | None = None,
@@ -179,33 +202,43 @@ class QuboCloudClient:
         self._session = session
         self.base_url = base_url.rstrip("/")
         self.sp_uuid = sp_uuid
+        self.app_id = app_id
         self.subscriber_key = subscriber_key
-        self.token_type = token_type
+        self.token_type = token_type or DEFAULT_TOKEN_TYPE
         self.source_device_id = source_device_id or str(uuid.uuid4())
         self.user_app_id = user_app_id or self.source_device_id
         self.tokens = tokens
         self._timeout = aiohttp.ClientTimeout(total=timeout)
         self._refresh_lock = asyncio.Lock()
 
-    def _headers(self, *, authenticated: bool = True) -> dict[str, str]:
+    def _headers(self, *, authenticated: bool = True, is_login: bool = False) -> dict[str, str]:
+        if is_login:
+            return {
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "App-Id": self.app_id,
+                "Source-Device-Id": self.source_device_id,
+                "Source": "USER",
+                "Token-Type": self.token_type,
+            }
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json",
+            "App-Id": self.app_id,
             "Source-Device-Id": self.source_device_id,
-            "Login-Device-Name": "HomeAssistant",
+            "Source": "Android",
+            "Token-Type": self.token_type,
         }
-        if self.subscriber_key:
-            headers["Subscriber-Key"] = self.subscriber_key
         if authenticated and self.tokens and self.tokens.access_token:
             token = self.tokens.access_token
-            if self.token_type and self.token_type.lower() == "bearer":
-                headers["Authorization"] = (
-                    token if token.lower().startswith("bearer ") else f"Bearer {token}"
-                )
-            else:
-                headers["Authorization"] = token
-            if self.token_type:
-                headers["Token-Type"] = self.token_type
+            headers["Authorization"] = (
+                token if token.lower().startswith("bearer ") else f"Bearer {token}"
+            )
+            headers["Subscriber-Key"] = self.subscriber_key or token
+            if self.tokens.user_uuid:
+                headers["User-UUID"] = self.tokens.user_uuid
+        elif self.subscriber_key:
+            headers["Subscriber-Key"] = self.subscriber_key
         return headers
 
     def _url(self, template: str, **kwargs: Any) -> str:
@@ -218,6 +251,7 @@ class QuboCloudClient:
         template: str,
         *,
         authenticated: bool = True,
+        is_login: bool = False,
         json_body: dict[str, Any] | None = None,
         params: dict[str, Any] | None = None,
         retry_on_401: bool = True,
@@ -227,7 +261,7 @@ class QuboCloudClient:
             await self.refresh_access_token()
 
         url = self._url(template, **path_kwargs)
-        headers = self._headers(authenticated=authenticated)
+        headers = self._headers(authenticated=authenticated, is_login=is_login)
         _LOGGER.debug("Qubo API %s %s", method, url)
 
         try:
@@ -257,11 +291,23 @@ class QuboCloudClient:
                         f"Unauthorized (401) from {url}: {text[:200]}", status=401
                     )
                 if resp.status in (401, 403):
+                    _LOGGER.warning(
+                        "Qubo auth rejected (%s) from %s: %s",
+                        resp.status,
+                        url,
+                        text[:300],
+                    )
                     raise QuboAuthError(
                         f"Auth failed ({resp.status}) from {url}: {text[:200]}",
                         status=resp.status,
                     )
                 if resp.status >= 400:
+                    _LOGGER.warning(
+                        "Qubo HTTP error (%s) from %s: %s",
+                        resp.status,
+                        url,
+                        text[:300],
+                    )
                     raise QuboApiError(
                         f"HTTP {resp.status} from {url}: {text[:300]}",
                         status=resp.status,
@@ -274,6 +320,8 @@ class QuboCloudClient:
                     raise QuboApiError(
                         f"Invalid JSON from {url}: {text[:200]}"
                     ) from err
+                if isinstance(data, list):
+                    return data[0] if len(data) == 1 and isinstance(data[0], dict) else {"data": data}
                 return data if isinstance(data, dict) else {"data": data}
         except aiohttp.ClientError as err:
             raise QuboApiError(f"Network error calling {url}: {err}") from err
@@ -283,26 +331,27 @@ class QuboCloudClient:
     # ------------------------------------------------------------------
 
     def _parse_tokens(self, payload: dict[str, Any]) -> QuboTokens:
+        if isinstance(payload.get("data"), list) and payload["data"] and isinstance(payload["data"][0], dict):
+            payload = payload["data"][0]
         access = _find_first(payload, "accessToken", "access_token", "token")
         if not access:
             raise QuboAuthError(
                 f"Login response did not contain accessToken (keys={list(payload.keys())})"
             )
         refresh = _find_first(payload, "refreshToken", "refresh_token")
-        user_uuid = _find_first(payload, "userUUID", "userUuid", "uuid", "userId")
-        expires_in = _find_first(payload, "expiresIn", "expires_in", "expiryTime")
-        expires_at: float | None = None
-        if isinstance(expires_in, (int, float)):
-            # Treat large epoch ms/s values as absolute timestamps
-            if expires_in > 1_000_000_000_000:
-                expires_at = expires_in / 1000.0
-            elif expires_in > 1_000_000_000:
-                expires_at = float(expires_in)
+        user_uuid = _find_first(payload, "uuid", "userUUID", "userUuid", "userId")
+        expires_at = _decode_jwt_expiry(str(access))
+        if expires_at is None:
+            expires_in = _find_first(payload, "expiresIn", "expires_in", "expiryTime")
+            if isinstance(expires_in, (int, float)):
+                if expires_in > 1_000_000_000_000:
+                    expires_at = expires_in / 1000.0
+                elif expires_in > 1_000_000_000:
+                    expires_at = float(expires_in)
+                else:
+                    expires_at = time.time() + float(expires_in)
             else:
-                expires_at = time.time() + float(expires_in)
-        else:
-            # Default Qubo access token lifetime ~1 hour
-            expires_at = time.time() + 3600.0
+                expires_at = time.time() + 3600.0
 
         mqtt_pwd = _find_first(payload, "mqttPassword", "mqtt_password")
         return QuboTokens(
@@ -315,24 +364,38 @@ class QuboCloudClient:
         )
 
     async def login_with_email(self, email: str, password: str) -> QuboTokens:
-        """Authenticate using email & password (recommended for persistent HA)."""
+        """Authenticate using email & password via /user/login?system=CS."""
+        clean_email = email.strip()
         body = {
-            "email": email.strip(),
+            "username": clean_email,
+            "email": clean_email,
             "password": password,
-            "deviceId": self.source_device_id,
-            "deviceName": "HomeAssistant",
+            "deviceAttribute": "HomeAssistant",
         }
         payload = await self._request(
-            "POST", API_LOGIN_EMAIL, authenticated=False, json_body=body
+            "POST",
+            API_LOGIN_EMAIL,
+            authenticated=False,
+            is_login=True,
+            json_body=body,
         )
         self.tokens = self._parse_tokens(payload)
         return self.tokens
 
-    async def request_phone_otp(self, phone: str) -> dict[str, Any]:
+    async def request_phone_otp(self, phone: str, isd_code: str = "+91") -> dict[str, Any]:
         """Request SMS OTP for phone-number accounts (1h session limitation)."""
-        body = {"phone": phone.strip()}
+        clean_isd = isd_code if isd_code.startswith("+") else f"+{isd_code}"
+        body = {
+            "phone": phone.strip(),
+            "isdCode": clean_isd,
+            "deviceAttribute": "HomeAssistant",
+        }
         return await self._request(
-            "POST", API_LOGIN_PHONE, authenticated=False, json_body=body
+            "POST",
+            API_LOGIN_PHONE,
+            authenticated=False,
+            is_login=True,
+            json_body=body,
         )
 
     async def verify_phone_otp(self, phone: str, otp: str) -> QuboTokens:
@@ -340,11 +403,14 @@ class QuboCloudClient:
         body = {
             "phone": phone.strip(),
             "otp": otp.strip(),
-            "deviceId": self.source_device_id,
-            "deviceName": "HomeAssistant",
+            "deviceAttribute": "HomeAssistant",
         }
         payload = await self._request(
-            "POST", API_VERIFY_PHONE, authenticated=False, json_body=body
+            "POST",
+            API_VERIFY_PHONE,
+            authenticated=False,
+            is_login=True,
+            json_body=body,
         )
         self.tokens = self._parse_tokens(payload)
         return self.tokens
@@ -356,13 +422,17 @@ class QuboCloudClient:
                 raise QuboAuthError("No refresh token available; please reauthenticate")
             if not self.tokens.user_uuid:
                 raise QuboAuthError("Missing user UUID for token refresh")
+            old_access = self.tokens.access_token
             old_refresh = self.tokens.refresh_token
             old_mqtt_pwd = self.tokens.mqtt_password
-            body = {"refreshToken": old_refresh}
+            body = {
+                "accessToken": old_access,
+                "refreshToken": old_refresh,
+            }
             payload = await self._request(
                 "POST",
                 API_REFRESH_TOKEN,
-                authenticated=False,
+                authenticated=True,
                 json_body=body,
                 retry_on_401=False,
                 user_uuid=self.tokens.user_uuid,
@@ -382,10 +452,106 @@ class QuboCloudClient:
     # Discovery & Shadows
     # ------------------------------------------------------------------
 
+    def _extract_devices_from_list(
+        self,
+        raw_devices: list[dict[str, Any]],
+        unit_uuid: str,
+        default_entity_uuid: str = "",
+    ) -> list[QuboDevice]:
+        found: list[QuboDevice] = []
+        for dev in raw_devices:
+            if not isinstance(dev, dict):
+                continue
+            model_code = str(
+                dev.get("modelNo")
+                or dev.get("model")
+                or dev.get("productCode")
+                or ""
+            ).strip().upper()
+            product_name = str(dev.get("productName") or "")
+            if (
+                not is_camera_model(model_code)
+                and "cam" not in product_name.lower()
+                and "doorbell" not in product_name.lower()
+            ):
+                continue
+            dev_uuid = str(
+                dev.get("uuid")
+                or dev.get("deviceUUID")
+                or dev.get("deviceUuid")
+                or ""
+            )
+            if not dev_uuid:
+                continue
+            entity_uuid = str(
+                dev.get("entityUUID")
+                or dev.get("entityUuid")
+                or default_entity_uuid
+                or ""
+            )
+            name = str(dev.get("name") or dev.get("displayName") or model_code)
+            caps = get_capabilities(model_code)
+            online_val = dev.get("isOnline")
+            if online_val is None:
+                online_val = dev.get("online")
+            found.append(
+                QuboDevice(
+                    device_uuid=dev_uuid,
+                    unit_uuid=unit_uuid,
+                    entity_uuid=entity_uuid,
+                    name=name,
+                    model_code=model_code or caps.model_code,
+                    mac_address=dev.get("macAddress") or dev.get("mac"),
+                    firmware_version=dev.get("firmwareVersion") or dev.get("version"),
+                    online=_parse_bool(online_val),
+                    capabilities=caps,
+                    raw=dev,
+                )
+            )
+        return found
+
     async def discover_cameras(self) -> list[QuboDevice]:
         """Discover all Qubo cameras across all units on the account."""
-        payload = await self._request("GET", API_UNITS_SYNC)
         devices: list[QuboDevice] = []
+        seen: set[str] = set()
+
+        # Primary route (verified): GET /units then GET /units/{unit_uuid}/devices
+        try:
+            units_payload = await self._request("GET", API_UNITS)
+            units = (
+                units_payload.get("data")
+                if isinstance(units_payload.get("data"), list)
+                else units_payload.get("units") or []
+            )
+            for unit in units:
+                if not isinstance(unit, dict):
+                    continue
+                unit_uuid = str(
+                    unit.get("uuid") or unit.get("unitUUID") or unit.get("unitUuid") or ""
+                )
+                if not unit_uuid:
+                    continue
+                dev_payload = await self._request(
+                    "GET", API_UNIT_DEVICES, unit_uuid=unit_uuid
+                )
+                raw_devs = (
+                    dev_payload.get("data")
+                    if isinstance(dev_payload.get("data"), list)
+                    else dev_payload.get("devices") or []
+                )
+                for cam in self._extract_devices_from_list(raw_devs, unit_uuid):
+                    if cam.device_uuid not in seen:
+                        seen.add(cam.device_uuid)
+                        devices.append(cam)
+            if devices:
+                return devices
+        except QuboAuthError:
+            raise
+        except QuboApiError as err:
+            _LOGGER.debug("Primary /units discovery failed (%s); falling back to /units/mpc/sync", err)
+
+        # Fallback route: GET /units/mpc/sync
+        payload = await self._request("GET", API_UNITS_SYNC)
         units = (
             payload.get("units")
             or (payload.get("data", {}).get("units") if isinstance(payload.get("data"), dict) else None)
@@ -404,7 +570,6 @@ class QuboCloudClient:
             if not unit_uuid:
                 continue
             entities = unit.get("entities") or unit.get("entityList") or []
-            # Support direct device lists directly under unit if present
             if not entities and isinstance(unit.get("devices"), list):
                 entities = [{"uuid": "", "devices": unit["devices"]}]
             for entity in entities:
@@ -416,45 +581,12 @@ class QuboCloudClient:
                     or entity.get("entityUuid")
                     or ""
                 )
-                for dev in entity.get("devices") or []:
-                    if not isinstance(dev, dict):
-                        continue
-                    model_code = str(
-                        dev.get("modelNo")
-                        or dev.get("model")
-                        or dev.get("productCode")
-                        or ""
-                    ).strip().upper()
-                    product_name = str(dev.get("productName") or "")
-                    if not is_camera_model(model_code) and "cam" not in product_name.lower() and "doorbell" not in product_name.lower():
-                        continue
-                    dev_uuid = str(
-                        dev.get("uuid")
-                        or dev.get("deviceUUID")
-                        or dev.get("deviceUuid")
-                        or ""
-                    )
-                    if not dev_uuid:
-                        continue
-                    name = str(dev.get("name") or dev.get("displayName") or model_code)
-                    caps = get_capabilities(model_code)
-                    online_val = dev.get("isOnline")
-                    if online_val is None:
-                        online_val = dev.get("online")
-                    devices.append(
-                        QuboDevice(
-                            device_uuid=dev_uuid,
-                            unit_uuid=unit_uuid,
-                            entity_uuid=entity_uuid,
-                            name=name,
-                            model_code=model_code or caps.model_code,
-                            mac_address=dev.get("macAddress") or dev.get("mac"),
-                            firmware_version=dev.get("firmwareVersion") or dev.get("version"),
-                            online=_parse_bool(online_val),
-                            capabilities=caps,
-                            raw=dev,
-                        )
-                    )
+                for cam in self._extract_devices_from_list(
+                    entity.get("devices") or [], unit_uuid, entity_uuid
+                ):
+                    if cam.device_uuid not in seen:
+                        seen.add(cam.device_uuid)
+                        devices.append(cam)
         return devices
 
     async def get_device_shadow(self, device: QuboDevice) -> dict[str, Any]:
@@ -542,7 +674,7 @@ class QuboCloudClient:
             }
         }
         return await self._request(
-            "POST",
+            "PUT",
             API_SHADOW_ATTRIBUTE,
             json_body=body,
             unit_uuid=device.unit_uuid,
@@ -571,7 +703,7 @@ class QuboCloudClient:
             }
         }
         return await self._request(
-            "POST",
+            "PUT",
             API_DEVICE_COMMAND,
             json_body=body,
             unit_uuid=device.unit_uuid,
@@ -581,11 +713,10 @@ class QuboCloudClient:
 
     # Convenience camera controls derived from assets/app/device/*.json
     async def set_privacy_mode(self, device: QuboDevice, enabled: bool) -> dict[str, Any]:
-        # In assets/app/device/*_Device.json, Privacy Mode binds to
-        # cameraFunction.state ("enable" / "disable"). Verify polarity against
-        # your camera's firmware if toggling behaves inverted.
+        # Verified polarity: cameraFunction.state == "enable" means camera is ON
+        # (Privacy Mode OFF); "disable" turns the camera off (Privacy Mode ON).
         return await self.set_shadow_attribute(
-            device, "cameraFunction", "state", "enable" if enabled else "disable"
+            device, "cameraFunction", "state", "disable" if enabled else "enable"
         )
 
     async def set_ai_detection(self, device: QuboDevice, enabled: bool) -> dict[str, Any]:
@@ -705,18 +836,16 @@ class QuboCloudClient:
         device: QuboDevice,
         *,
         quality: str = DEFAULT_STREAM_QUALITY,
-        stream_source_camera: int = 0,
+        stream_source_camera: str = "primary",
         stream_type_override: str | None = None,
     ) -> QuboStreamSession:
         """Start a Wowza RTSPS cloud live stream session."""
         dev_type = stream_type_override or device.capabilities.device_type
-        ts = str(int(time.time() * 1000))
         params = {
-            "timestamp": ts,
-            "type": quality,
-            "streamSourceCamera": str(stream_source_camera),
+            "timestamp": "NOW",
+            "type": quality.lower(),
+            "streamSourceCamera": stream_source_camera,
             "deviceType": dev_type,
-            "userAppID": self.user_app_id,
         }
         payload = await self._request(
             "POST",
@@ -751,14 +880,17 @@ class QuboCloudClient:
         device: QuboDevice,
         session: QuboStreamSession | None = None,
     ) -> None:
-        """Stop an active cloud RTSPS stream session."""
-        params: dict[str, Any] = {"userAppID": self.user_app_id}
+        """Stop an active cloud RTSPS stream session via stream-manager v2."""
+        params: dict[str, Any] = {
+            "userAppID": self.user_app_id,
+            "type": (session.quality.lower() if session else "low"),
+        }
         if session and session.session_id:
             params["appSessionId"] = session.session_id
         try:
             await self._request(
                 "DELETE",
-                API_STREAM_UNIT,
+                API_STREAM_STOP,
                 params=params,
                 unit_uuid=device.unit_uuid,
                 device_uuid=device.device_uuid,

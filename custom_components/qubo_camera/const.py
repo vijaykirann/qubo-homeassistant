@@ -42,7 +42,8 @@ AUTH_MODE_EMAIL = "email"
 AUTH_MODE_PHONE = "phone"
 
 # Defaults
-DEFAULT_TOKEN_TYPE = "Bearer"
+DEFAULT_APP_ID = "com.hero.iot"
+DEFAULT_TOKEN_TYPE = "USER"
 DEFAULT_STREAM_QUALITY = "HIGH"
 STREAM_QUALITIES = ["HIGH", "low"]
 DEFAULT_POLL_INTERVAL = 60
@@ -53,20 +54,23 @@ DEFAULT_REQUEST_TIMEOUT = 20
 # Token refresh lead time (seconds before expiry)
 TOKEN_REFRESH_BUFFER_SECONDS = 300
 
-# API path templates (verified from com.hero.iot v3.3.76 classes2.dex)
-API_LOGIN_EMAIL = "/sms/api/v1/sp/{sp}/user/emailprofile/login"
+# API path templates (verified against Qubo v3.3.76 APK & hardware-verified qubopy v0.4.0)
+API_LOGIN_EMAIL = "/sms/api/v1/sp/{sp}/user/login?system=CS"
+API_LOGIN_EMAIL_PROFILE = "/sms/api/v1/sp/{sp}/user/emailprofile/login"
 API_LOGIN_PHONE = "/sms/api/v1/sp/{sp}/user/phone/login"
 API_VERIFY_PHONE = "/sms/api/v1/sp/{sp}/user/phone/verify"
 API_REFRESH_TOKEN = "/sms/api/v1/sp/{sp}/users/{user_uuid}/auth/refresh"
 API_LOGOUT = "/sms/api/v1/sp/{sp}/device/logout"
 
+API_UNITS = "/unit-entity-management/api/v1/sp/{sp}/units"
+API_UNIT_DEVICES = "/unit-entity-management/api/v1/sp/{sp}/units/{unit_uuid}/devices"
 API_UNITS_SYNC = "/unit-entity-management/api/v1/sp/{sp}/units/mpc/sync"
 API_DEVICE_SHADOW = (
     "/unit-entity-management/api/v1/sp/{sp}/units/{unit_uuid}/entities/{entity_uuid}"
     "/devices/{device_uuid}/shadow"
 )
 API_DEVICE_SHADOW_ALT = (
-    "/unit-entity-management/api/v1/sp/{sp}/devices/{device_uuid}/deviceshadow"
+    "/unit-entity-management/api/v2/sp/{sp}/devices/{device_uuid}/deviceshadow"
 )
 API_UNITS_SHADOW_BULK = "/unit-entity-management/api/v1/sp/{sp}/devices/shadow"
 API_SHADOW_ATTRIBUTE = (
@@ -91,6 +95,9 @@ API_MQTT_AGENT = (
 
 API_STREAM_UNIT = (
     "/stream-manager/api/v1/sp/{sp}/stream/unit/{unit_uuid}/device/{device_uuid}"
+)
+API_STREAM_STOP = (
+    "/stream-manager/api/v2/sp/{sp}/stream/unit/{unit_uuid}/device/{device_uuid}"
 )
 API_STREAM_MEDIA_ASSETS = (
     "/stream-manager/api/v1/sp/{sp}/stream/unit/{unit_uuid}/device/{device_uuid}"

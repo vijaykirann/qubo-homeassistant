@@ -50,11 +50,11 @@ class QuboCameraEntity(QuboEntity, Camera):
 
     @property
     def is_on(self) -> bool:
-        """Return False when privacy mode disables the camera."""
-        privacy = self.runtime.attr_bool("cameraFunction", "state")
-        if privacy is None:
+        """Return True when cameraFunction.state is enabled (privacy mode OFF)."""
+        cam_enabled = self.runtime.attr_bool("cameraFunction", "state")
+        if cam_enabled is None:
             return True
-        return not privacy
+        return cam_enabled
 
     @property
     def is_streaming(self) -> bool:

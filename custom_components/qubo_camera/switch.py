@@ -50,9 +50,13 @@ SWITCH_DESCRIPTIONS: tuple[QuboSwitchDescription, ...] = (
         name="Privacy mode",
         icon="mdi:eye-off",
         supported_fn=lambda c: c.privacy_mode,
-        value_fn=lambda s: s.attr_bool("cameraFunction", "state"),
+        value_fn=lambda s: (
+            None
+            if s.attr_bool("cameraFunction", "state") is None
+            else not s.attr_bool("cameraFunction", "state")
+        ),
         set_fn=lambda cl, dev, v: cl.set_privacy_mode(dev, v),
-        optimistic_fn=_set_state_optimistic("cameraFunction", "state"),
+        optimistic_fn=_set_state_optimistic("cameraFunction", "state", "disable", "enable"),
     ),
     QuboSwitchDescription(
         key="ai_detection",

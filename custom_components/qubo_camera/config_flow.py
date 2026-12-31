@@ -117,7 +117,8 @@ class QuboConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             )
             try:
                 tokens = await client.login_with_email(email, password)
-            except QuboAuthError:
+            except QuboAuthError as err:
+                _LOGGER.warning("Qubo email login rejected: %s", err)
                 errors["base"] = "invalid_auth"
             except QuboApiError as err:
                 _LOGGER.error("Qubo login failed: %s", err)
@@ -226,7 +227,8 @@ class QuboConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             )
             try:
                 tokens = await client.verify_phone_otp(phone, otp)
-            except QuboAuthError:
+            except QuboAuthError as err:
+                _LOGGER.warning("Qubo OTP verification rejected: %s", err)
                 errors["base"] = "invalid_auth"
             except QuboApiError:
                 errors["base"] = "cannot_connect"
@@ -285,7 +287,8 @@ class QuboConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             )
             try:
                 tokens = await client.login_with_email(email, password)
-            except QuboAuthError:
+            except QuboAuthError as err:
+                _LOGGER.warning("Qubo reauth login rejected: %s", err)
                 errors["base"] = "invalid_auth"
             except QuboApiError:
                 errors["base"] = "cannot_connect"

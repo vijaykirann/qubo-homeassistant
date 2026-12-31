@@ -110,76 +110,93 @@ class TestQuboApi(unittest.IsolatedAsyncioTestCase):
     async def test_login_discover_shadow_and_commands(self):
         fake = _FakeSession(
             [
-                # email login
+                # email login (/user/login?system=CS)
                 _FakeResponse(
                     200,
                     {
                         "accessToken": "tok-abc",
                         "refreshToken": "ref-xyz",
-                        "userUUID": "user-1",
+                        "uuid": "user-1",
                         "expiresIn": 3600,
                     },
                 ),
-                # units/mpc/sync
+                # primary GET /units
+                _FakeResponse(
+                    200,
+                    {"data": [{"uuid": "unit-1", "name": "Home"}]},
+                ),
+                # primary GET /units/unit-1/devices
                 _FakeResponse(
                     200,
                     {
-                        "units": [
+                        "data": [
                             {
-                                "uuid": "unit-1",
-                                "entities": [
-                                    {
-                                        "uuid": "ent-1",
-                                        "devices": [
-                                            {
-                                                "uuid": "dev-hco06",
-                                                "name": "Driveway Cam",
-                                                "modelNo": "HCO06",
-                                                "macAddress": "AA:BB:CC:DD:EE:FF",
-                                                "isOnline": True,
-                                            },
-                                            {
-                                                "uuid": "dev-plug",
-                                                "name": "Smart Plug",
-                                                "modelNo": "HSP01",
-                                            },
-                                        ],
-                                    }
-                                ],
-                            }
+                                "uuid": "dev-hco06",
+                                "entityUUID": "ent-1",
+                                "name": "Driveway Cam",
+                                "modelNo": "HCO06",
+                                "macAddress": "AA:BB:CC:DD:EE:FF",
+                                "isOnline": True,
+                            },
+                            {
+                                "uuid": "dev-plug",
+                                "name": "Smart Plug",
+                                "modelNo": "HSP01",
+                            },
                         ]
                     },
                 ),
-                # spotlight command
+                # spotlight command (PUT)
                 _FakeResponse(200, {"status": "ok"}),
-                # night mode attribute
+                # night mode attribute (PUT)
                 _FakeResponse(200, {"status": "ok"}),
-                # stream start
+                # stream start (POST v1)
                 _FakeResponse(
                     200,
                     {
-                        "streamUrl": "rtsps://wowza.platform.quboworld.com:443/live/dev-hco06?token=secret123",
+                        "streamURL": "rtsps://wowza.platform.quboworld.com:443/live/dev-hco06?token=secret123",
                         "appSessionId": "sess-9",
                         "instanceId": 1,
                     },
                 ),
+                # privacy mode on (cameraFunction.state = "disable")
+                _FakeResponse(200, {"status": "ok"}),
             ]
         )
 
-        client = self.api.QuboCloudClient(fake, source_device_id="src-1", subscriber_key="sub-key")
+        client = self.api.QuboCloudClient(fake, source_device_id="src-1")
         tokens = await client.login_with_email("user@example.com", "pass")
         self.assertEqual(tokens.access_token, "tok-abc")
         self.assertEqual(tokens.refresh_token, "ref-xyz")
+        self.assertEqual(tokens.user_uuid, "user-1")
+
+        # Verify exact login endpoint, payload & headers
+        login_req = fake.requests[0]
+        self.assertIn("/user/login?system=CS", login_req["url"])
+        self.assertEqual(login_req["json"]["username"], "user@example.com")
+        self.assertEqual(login_req["json"]["email"], "user@example.com")
+        self.assertEqual(login_req["json"]["deviceAttribute"], "HomeAssistant")
+        self.assertEqual(login_req["headers"]["App-Id"], "com.hero.iot")
+        self.assertEqual(login_req["headers"]["Source"], "USER")
+        self.assertEqual(login_req["headers"]["Token-Type"], "USER")
+        self.assertEqual(login_req["headers"]["Source-Device-Id"], "src-1")
 
         cams = await client.discover_cameras()
         self.assertEqual(len(cams), 1)
         cam = cams[0]
         self.assertEqual(cam.model_code, "HCO06")
+        self.assertEqual(cam.entity_uuid, "ent-1")
         self.assertTrue(cam.capabilities.spotlight)
 
-        # Spotlight command envelope matches classes2.dex verbatim
+        # Authenticated headers include Subscriber-Key=access_token & User-UUID
+        self.assertEqual(fake.requests[1]["headers"]["Subscriber-Key"], "tok-abc")
+        self.assertEqual(fake.requests[1]["headers"]["User-UUID"], "user-1")
+        self.assertEqual(fake.requests[1]["headers"]["Authorization"], "Bearer tok-abc")
+
+        # Spotlight command envelope matches classes2.dex verbatim & uses PUT
         await client.set_spotlight(cam, True)
-        spot_req = fake.requests[2]
+        spot_req = fake.requests[3]
+        self.assertEqual(spot_req["method"], "PUT")
         self.assertEqual(
             spot_req["json"],
             {
@@ -193,11 +210,11 @@ class TestQuboApi(unittest.IsolatedAsyncioTestCase):
                 }
             },
         )
-        self.assertEqual(spot_req["headers"]["Subscriber-Key"], "sub-key")
 
-        # Night vision uses bulletCamNightMode for HCO06
+        # Night vision uses bulletCamNightMode for HCO06 & PUT
         await client.set_night_mode(cam, "auto")
-        night_req = fake.requests[3]
+        night_req = fake.requests[4]
+        self.assertEqual(night_req["method"], "PUT")
         self.assertEqual(
             night_req["json"],
             {
@@ -208,14 +225,23 @@ class TestQuboApi(unittest.IsolatedAsyncioTestCase):
             },
         )
 
-        # Stream start passes deviceType=OSC and redacts token in debug URL helper
+        # Stream start passes deviceType=OSC, timestamp=NOW, streamSourceCamera=primary
         stream = await client.start_stream(cam, quality="HIGH")
         self.assertIn("rtsps://", stream.url)
-        self.assertEqual(fake.requests[4]["params"]["deviceType"], "OSC")
-        self.assertEqual(fake.requests[4]["params"]["type"], "HIGH")
+        self.assertEqual(fake.requests[5]["params"]["deviceType"], "OSC")
+        self.assertEqual(fake.requests[5]["params"]["type"], "high")
+        self.assertEqual(fake.requests[5]["params"]["timestamp"], "NOW")
+        self.assertEqual(fake.requests[5]["params"]["streamSourceCamera"], "primary")
         redacted = self.api.build_debug_stream_url(stream.url)
         self.assertNotIn("secret123", redacted)
         self.assertIn("token=%2A%2A%2A", redacted)
+
+        # Privacy mode ON sets cameraFunction.state = "disable"
+        await client.set_privacy_mode(cam, True)
+        self.assertEqual(
+            fake.requests[6]["json"]["cameraFunction"]["attributes"]["state"],
+            "disable",
+        )
 
     def test_extract_attr_and_parse_bool(self):
         shadow = {
