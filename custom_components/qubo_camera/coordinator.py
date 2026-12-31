@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import logging
+import ssl
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -166,7 +167,7 @@ class QuboDataUpdateCoordinator(DataUpdateCoordinator[dict[str, CameraRuntimeSta
         return self.states
 
     async def async_start_mqtt(self) -> None:
-        """Start TLS MQTT listener using stored or fetched credentials."""
+        """Start TLS MQTT listener using user_uuid + JWT access_token."""
         if not self.entry.options.get(CONF_ENABLE_MQTT, DEFAULT_ENABLE_MQTT):
             return
         if not self.states:
@@ -174,29 +175,31 @@ class QuboDataUpdateCoordinator(DataUpdateCoordinator[dict[str, CameraRuntimeSta
         if self._mqtt is not None:
             return
 
-        username = self.entry.data.get(CONF_MQTT_USERNAME) or (
-            self.client.tokens.mqtt_username if self.client.tokens else None
-        )
-        password = self.entry.data.get(CONF_MQTT_PASSWORD) or (
-            self.client.tokens.mqtt_password if self.client.tokens else None
-        )
-        if not password:
-            first = next(iter(self.states.values())).device
-            fetched_user, fetched_pwd = await self.client.get_mqtt_credentials(
-                first.unit_uuid, first.device_uuid
-            )
-            username = username or fetched_user
-            password = fetched_pwd
+        if self.client.tokens and self.client.tokens.is_expiring():
+            try:
+                await self.client.refresh_access_token()
+            except QuboApiError as err:
+                _LOGGER.warning("Token refresh before MQTT connect failed: %s", err)
 
-        if not password:
+        username = (
+            self.entry.data.get(CONF_MQTT_USERNAME)
+            or (self.client.tokens.user_uuid if self.client.tokens else None)
+        )
+        # Verified against Qubo MQTT broker: password is the account JWT access token
+        password = (
+            self.entry.data.get(CONF_MQTT_PASSWORD)
+            or (self.client.tokens.access_token if self.client.tokens else None)
+        )
+        if not username or not password:
             _LOGGER.warning(
-                "MQTT password unavailable; continuing with REST polling only"
+                "MQTT credentials unavailable; continuing with REST polling only"
             )
             return
 
         subs = [(s.device.unit_uuid, s.device.device_uuid) for s in self.states.values()]
         host = str(self.entry.data.get(CONF_MQTT_HOST, DEFAULT_MQTT_HOST))
         port = int(self.entry.data.get(CONF_MQTT_PORT, DEFAULT_MQTT_PORT))
+        ssl_ctx = await self.hass.async_add_executor_job(ssl.create_default_context)
 
         def _on_mqtt_event(event: QuboMqttEvent) -> None:
             self.hass.loop.call_soon_threadsafe(self._process_mqtt_event, event)
@@ -208,6 +211,7 @@ class QuboDataUpdateCoordinator(DataUpdateCoordinator[dict[str, CameraRuntimeSta
             password=password,
             subscriptions=subs,
             on_event=_on_mqtt_event,
+            ssl_context=ssl_ctx,
         )
         self._mqtt.start()
 
@@ -323,7 +327,9 @@ class QuboDataUpdateCoordinator(DataUpdateCoordinator[dict[str, CameraRuntimeSta
     async def async_check_onvif(self, device_uuid: str) -> dict[str, Any]:
         """Check firmware RTSP/ONVIF support for the camera's unit."""
         state = self.states[device_uuid]
-        result = await self.client.get_rtsp_support(state.device.unit_uuid)
+        result = await self.client.get_rtsp_support(
+            state.device.unit_uuid, state.device.device_uuid
+        )
         state.onvif_support = result
         self.async_set_updated_data(self.states)
         return result

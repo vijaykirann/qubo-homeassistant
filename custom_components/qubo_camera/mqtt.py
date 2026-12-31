@@ -141,6 +141,7 @@ class QuboMqttClient:
         client_id: str | None = None,
         subscriptions: list[tuple[str, str]] | None = None,
         on_event: Callable[[QuboMqttEvent], None] | None = None,
+        ssl_context: ssl.SSLContext | None = None,
     ) -> None:
         self._host = host
         self._port = port
@@ -157,7 +158,10 @@ class QuboMqttClient:
         )
         if self._username:
             self._client.username_pw_set(self._username, self._password)
-        self._client.tls_set(cert_reqs=ssl.CERT_REQUIRED)
+        if ssl_context is not None:
+            self._client.tls_set_context(ssl_context)
+        else:
+            self._client.tls_set(cert_reqs=ssl.CERT_REQUIRED)
         self._client.reconnect_delay_set(min_delay=2, max_delay=60)
         self._client.on_connect = self._handle_connect
         self._client.on_disconnect = self._handle_disconnect

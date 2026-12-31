@@ -343,12 +343,18 @@ class QuboCloudClient:
                             status=resp.status,
                             code=err_code,
                         )
-                    _LOGGER.warning(
-                        "Qubo HTTP error (%s) from %s: %s",
-                        resp.status,
-                        url,
-                        text[:300],
-                    )
+                    if err_code == "ERR_STM_005":
+                        _LOGGER.debug(
+                            "Qubo stream session already closed (ERR_STM_005) from %s",
+                            url,
+                        )
+                    else:
+                        _LOGGER.warning(
+                            "Qubo HTTP error (%s) from %s: %s",
+                            resp.status,
+                            url,
+                            text[:300],
+                        )
                     raise QuboApiError(
                         f"HTTP {resp.status} from {url}: {text[:300]}",
                         status=resp.status,
@@ -1018,9 +1024,22 @@ class QuboCloudClient:
             device_uuid=device.device_uuid,
         )
 
-    async def get_rtsp_support(self, unit_uuid: str) -> dict[str, Any]:
+    async def get_rtsp_support(
+        self, unit_uuid: str, device_uuid: str | None = None
+    ) -> dict[str, Any]:
         """Query firmware RTSP/ONVIF support for devices in a unit."""
-        return await self._request("GET", API_RTSP_SUPPORT, unit_uuid=unit_uuid)
+        body: dict[str, Any] = {}
+        params: dict[str, Any] = {}
+        if device_uuid:
+            body = {"deviceId": device_uuid, "deviceUUID": device_uuid}
+            params = {"deviceId": device_uuid}
+        return await self._request(
+            "POST",
+            API_RTSP_SUPPORT,
+            json_body=body,
+            params=params,
+            unit_uuid=unit_uuid,
+        )
 
     async def get_recent_events(
         self, device: QuboDevice, *, limit: int = 10
