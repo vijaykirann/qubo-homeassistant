@@ -1,0 +1,108 @@
+play_tts:
+  name: Play TTS message
+  description: Speak a text message through the Qubo camera speaker.
+  fields:
+    device_id:
+      name: Device
+      description: Target Home Assistant device ID (omit to target all cameras).
+      selector:
+        device:
+          integration: qubo_camera
+    device_uuid:
+      name: Device UUID
+      description: Optional Qubo device UUID override.
+      selector:
+        text:
+    message:
+      name: Message
+      description: Sentence for the camera to speak.
+      required: true
+      example: "Welcome home"
+      selector:
+        text:
+
+play_audio:
+  name: Play audio clip
+  description: Trigger a named audio clip on the Qubo camera (e.g., siren, stop).
+  fields:
+    device_id:
+      name: Device
+      selector:
+        device:
+          integration: qubo_camera
+    device_uuid:
+      name: Device UUID
+      selector:
+        text:
+    sound:
+      name: Sound
+      required: true
+      example: "siren"
+      selector:
+        text:
+
+set_spotlight:
+  name: Set spotlight
+  description: Turn the manual spotlight on or off (HCO04–HCO07 outdoor bullet cameras).
+  fields:
+    device_id:
+      name: Device
+      selector:
+        device:
+          integration: qubo_camera
+    device_uuid:
+      name: Device UUID
+      selector:
+        text:
+    enabled:
+      name: Enabled
+      required: true
+      selector:
+        boolean:
+
+set_siren:
+  name: Set siren
+  description: Enable or stop the camera deterrent siren.
+  fields:
+    device_id:
+      name: Device
+      selector:
+        device:
+          integration: qubo_camera
+    device_uuid:
+      name: Device UUID
+      selector:
+        text:
+    enabled:
+      name: Enabled
+      required: true
+      selector:
+        boolean:
+
+check_onvif:
+  name: Check ONVIF / RTSP support
+  description: Query Qubo's cloud endpoint for firmware RTSP/ONVIF support on the camera's unit.
+  fields:
+    device_id:
+      name: Device
+      selector:
+        device:
+          integration: qubo_camera
+    device_uuid:
+      name: Device UUID
+      selector:
+        text:
+
+refresh_stream:
+  name: Refresh live stream URL
+  description: Force-mint a fresh Wowza RTSPS cloud stream URL (TCP interleaved).
+  fields:
+    device_id:
+      name: Device
+      selector:
+        device:
+          integration: qubo_camera
+    device_uuid:
+      name: Device UUID
+      selector:
+        text:

@@ -1,0 +1,70 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Qubo Smart Camera",
+        "description": "Choose how to sign in to your Qubo account. Email & password is strongly recommended for 24/7 Home Assistant use (phone OTP tokens expire after 1 hour).",
+        "data": {
+          "auth_mode": "Authentication method"
+        }
+      },
+      "email": {
+        "title": "Sign in with Email",
+        "description": "Enter your Qubo email and password. Optional fields can be left at defaults unless overriding gateway headers.",
+        "data": {
+          "email": "Email",
+          "password": "Password",
+          "base_url": "API base URL",
+          "subscriber_key": "Subscriber-Key header (optional)",
+          "token_type": "Token-Type header",
+          "user_app_id": "Paired Mobile App ID (optional)"
+        }
+      },
+      "phone": {
+        "title": "Sign in with Phone OTP",
+        "description": "Note: Phone OTP accounts issue short-lived tokens. For continuous operation, create an email account and share your cameras to it in the Qubo app.",
+        "data": {
+          "phone": "Phone number",
+          "base_url": "API base URL",
+          "subscriber_key": "Subscriber-Key header (optional)"
+        }
+      },
+      "otp": {
+        "title": "Verify SMS OTP",
+        "data": {
+          "otp": "One-time password"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Reauthenticate Qubo",
+        "description": "Your Qubo session expired. Enter your email and password to reconnect.",
+        "data": {
+          "email": "Email",
+          "password": "Password"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Failed to connect to Qubo cloud API.",
+      "invalid_auth": "Invalid credentials or rejected authentication."
+    },
+    "abort": {
+      "already_configured": "This Qubo account is already configured.",
+      "reauth_successful": "Reauthentication successful."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Qubo Camera Options",
+        "data": {
+          "stream_quality": "Cloud RTSPS quality",
+          "poll_interval": "Shadow poll interval (seconds)",
+          "motion_hold_seconds": "Event binary sensor hold time (seconds)",
+          "enable_mqtt": "Enable real-time MQTT push",
+          "stream_type_override": "Stream deviceType override (optional, e.g. OSC)"
+        }
+      }
+    }
+  }
+}
