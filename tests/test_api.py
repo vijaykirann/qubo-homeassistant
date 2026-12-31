@@ -120,28 +120,29 @@ class TestQuboApi(unittest.IsolatedAsyncioTestCase):
                         "expiresIn": 3600,
                     },
                 ),
-                # primary GET /units
+                # primary GET /units (real field name: unitId)
                 _FakeResponse(
                     200,
-                    {"data": [{"uuid": "unit-1", "name": "Home"}]},
+                    {"data": [{"unitId": "unit-1", "name": "Home"}]},
                 ),
-                # primary GET /units/unit-1/devices
+                # primary GET /units/unit-1/devices (real field names: deviceUUID, deviceModel, deviceName, entityId)
                 _FakeResponse(
                     200,
                     {
                         "data": [
                             {
-                                "uuid": "dev-hco06",
-                                "entityUUID": "ent-1",
-                                "name": "Driveway Cam",
-                                "modelNo": "HCO06",
+                                "deviceUUID": "dev-hco06",
+                                "entityId": "ent-1",
+                                "deviceName": "Driveway Cam",
+                                "deviceModel": "HCO06",
+                                "deviceType": "bulletcam2K4MP",
                                 "macAddress": "AA:BB:CC:DD:EE:FF",
                                 "isOnline": True,
                             },
                             {
-                                "uuid": "dev-plug",
-                                "name": "Smart Plug",
-                                "modelNo": "HSP01",
+                                "deviceUUID": "dev-plug",
+                                "deviceName": "Smart Plug",
+                                "deviceModel": "HSP01",
                             },
                         ]
                     },

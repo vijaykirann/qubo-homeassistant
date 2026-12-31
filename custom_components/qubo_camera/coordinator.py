@@ -130,10 +130,12 @@ class QuboDataUpdateCoordinator(DataUpdateCoordinator[dict[str, CameraRuntimeSta
             seen_uuids.add(dev.device_uuid)
             state = self.states.get(dev.device_uuid)
             if state is None:
-                state = CameraRuntimeState(device=dev)
+                state = CameraRuntimeState(device=dev, shadow=dict(dev.reported_state))
                 self.states[dev.device_uuid] = state
             else:
                 state.device = dev
+                if not state.shadow and dev.reported_state:
+                    state.shadow = dict(dev.reported_state)
 
             try:
                 shadow = await self.client.get_device_shadow(dev)

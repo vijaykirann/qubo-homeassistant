@@ -504,21 +504,30 @@ class QuboCloudClient:
             if not isinstance(dev, dict):
                 continue
             model_code = str(
-                dev.get("modelNo")
+                dev.get("deviceModel")
+                or dev.get("aModelNo")
+                or dev.get("modelNo")
                 or dev.get("model")
                 or dev.get("productCode")
                 or ""
             ).strip().upper()
-            product_name = str(dev.get("productName") or "")
-            if (
-                not is_camera_model(model_code)
-                and "cam" not in product_name.lower()
-                and "doorbell" not in product_name.lower()
-            ):
+            product_name = str(
+                dev.get("productName")
+                or dev.get("deviceType")
+                or dev.get("type")
+                or ""
+            )
+            low_type = product_name.lower()
+            is_cam = is_camera_model(model_code) or any(
+                k in low_type
+                for k in ("cam", "doorbell", "ptz", "bullet", "outdoor", "vdb")
+            )
+            if not is_cam:
                 continue
             dev_uuid = str(
-                dev.get("uuid")
-                or dev.get("deviceUUID")
+                dev.get("deviceUUID")
+                or dev.get("deviceId")
+                or dev.get("uuid")
                 or dev.get("deviceUuid")
                 or ""
             )
@@ -526,15 +535,28 @@ class QuboCloudClient:
                 continue
             entity_uuid = str(
                 dev.get("entityUUID")
+                or dev.get("entityId")
                 or dev.get("entityUuid")
                 or default_entity_uuid
                 or ""
             )
-            name = str(dev.get("name") or dev.get("displayName") or model_code)
+            name = str(
+                dev.get("deviceName")
+                or dev.get("name")
+                or dev.get("displayName")
+                or model_code
+                or f"Qubo {dev_uuid[:6]}"
+            )
             caps = get_capabilities(model_code)
             online_val = dev.get("isOnline")
             if online_val is None:
                 online_val = dev.get("online")
+            embedded_shadow = (
+                dev.get("state")
+                or dev.get("shadow")
+                or dev.get("deviceShadow")
+                or {}
+            )
             found.append(
                 QuboDevice(
                     device_uuid=dev_uuid,
@@ -546,6 +568,7 @@ class QuboCloudClient:
                     firmware_version=dev.get("firmwareVersion") or dev.get("version"),
                     online=_parse_bool(online_val),
                     capabilities=caps,
+                    reported_state=embedded_shadow if isinstance(embedded_shadow, dict) else {},
                     raw=dev,
                 )
             )
@@ -555,20 +578,31 @@ class QuboCloudClient:
         """Discover all Qubo cameras across all units on the account."""
         devices: list[QuboDevice] = []
         seen: set[str] = set()
+        raw_seen_summary: list[str] = []
 
         # Primary route (verified): GET /units then GET /units/{unit_uuid}/devices
+        primary_ok = False
         try:
             units_payload = await self._request("GET", API_UNITS)
+            primary_ok = True
             units = (
                 units_payload.get("data")
                 if isinstance(units_payload.get("data"), list)
                 else units_payload.get("units") or []
             )
+            if not units and isinstance(units_payload, dict) and any(
+                k in units_payload for k in ("unitUUID", "uuid", "unitId")
+            ):
+                units = [units_payload]
             for unit in units:
                 if not isinstance(unit, dict):
                     continue
                 unit_uuid = str(
-                    unit.get("uuid") or unit.get("unitUUID") or unit.get("unitUuid") or ""
+                    unit.get("unitUUID")
+                    or unit.get("uuid")
+                    or unit.get("unitId")
+                    or unit.get("unitUuid")
+                    or ""
                 )
                 if not unit_uuid:
                     continue
@@ -580,19 +614,46 @@ class QuboCloudClient:
                     if isinstance(dev_payload.get("data"), list)
                     else dev_payload.get("devices") or []
                 )
+                for rd in raw_devs:
+                    if isinstance(rd, dict):
+                        raw_seen_summary.append(
+                            f"model={rd.get('deviceModel') or rd.get('aModelNo') or rd.get('modelNo') or rd.get('model')} "
+                            f"type={rd.get('deviceType') or rd.get('productName') or rd.get('type')} "
+                            f"name={rd.get('deviceName') or rd.get('name')}"
+                        )
                 for cam in self._extract_devices_from_list(raw_devs, unit_uuid):
                     if cam.device_uuid not in seen:
                         seen.add(cam.device_uuid)
                         devices.append(cam)
             if devices:
                 return devices
+            _LOGGER.warning(
+                "Primary /units discovery succeeded (units=%d, raw_devices=%d) but matched 0 cameras: %s",
+                len(units),
+                len(raw_seen_summary),
+                raw_seen_summary[:15],
+            )
         except QuboAuthError:
             raise
         except QuboApiError as err:
-            _LOGGER.debug("Primary /units discovery failed (%s); falling back to /units/mpc/sync", err)
+            _LOGGER.debug(
+                "Primary /units discovery failed (%s); falling back to POST /units/mpc/sync",
+                err,
+            )
 
-        # Fallback route: GET /units/mpc/sync
-        payload = await self._request("GET", API_UNITS_SYNC)
+        if primary_ok:
+            # Don't fail setup with 405 on fallback endpoint when /units already worked
+            return devices
+
+        # Fallback route: POST /units/mpc/sync (GET returns 405 Method Not Allowed)
+        try:
+            payload = await self._request("POST", API_UNITS_SYNC, json_body={})
+        except QuboAuthError:
+            raise
+        except QuboApiError as err:
+            _LOGGER.warning("Fallback POST /units/mpc/sync failed: %s", err)
+            return devices
+
         units = (
             payload.get("units")
             or (payload.get("data", {}).get("units") if isinstance(payload.get("data"), dict) else None)
@@ -606,7 +667,11 @@ class QuboCloudClient:
             if not isinstance(unit, dict):
                 continue
             unit_uuid = str(
-                unit.get("uuid") or unit.get("unitUUID") or unit.get("unitUuid") or ""
+                unit.get("unitUUID")
+                or unit.get("uuid")
+                or unit.get("unitId")
+                or unit.get("unitUuid")
+                or ""
             )
             if not unit_uuid:
                 continue
@@ -617,8 +682,9 @@ class QuboCloudClient:
                 if not isinstance(entity, dict):
                     continue
                 entity_uuid = str(
-                    entity.get("uuid")
-                    or entity.get("entityUUID")
+                    entity.get("entityUUID")
+                    or entity.get("uuid")
+                    or entity.get("entityId")
                     or entity.get("entityUuid")
                     or ""
                 )
